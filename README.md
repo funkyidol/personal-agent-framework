@@ -2,6 +2,8 @@
 
 A small, project-agnostic team of subagents, skills, commands and scripts that adds a phased engineering workflow on top of OpenCode V2. The runtime still owns sessions, models, tools and permissions; this repo owns the behavior.
 
+**PAF** stands for Personal Agent Framework. The `paf-*` agent/skill/script IDs and the `/paf/*` commands are its namespace, used to avoid collisions with built-in and project definitions.
+
 **Status:** Phase 3 — plans, evidence, findings, budgets, safe commits. Worktrees and hooks are later phases.
 
 ## Quick start
