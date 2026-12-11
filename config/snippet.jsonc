@@ -1,0 +1,22 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "paf-coordinator",
+
+  // Hard denies cannot be re-allowed by an agent or project config.
+  "policies": [
+    { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git reset --hard *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git clean *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git branch -D *", "effect": "deny" }
+  ]
+
+  // Optional: pin models per role instead of editing prompts.
+  // "agents": {
+  //   "paf-coordinator": { "model": "provider/model#variant" },
+  //   "paf-planner":     { "model": "provider/model#variant" },
+  //   "paf-researcher":  { "model": "provider/model#variant" },
+  //   "paf-implementer": { "model": "provider/model#variant" },
+  //   "paf-reviewer":    { "model": "provider/model#variant" },
+  //   "paf-test-specialist": { "model": "provider/model#variant" }
+  // }
+}

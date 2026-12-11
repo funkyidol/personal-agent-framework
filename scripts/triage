@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import sys
+
+
+def _boot():
+    sys.dont_write_bytecode = True
+    here = os.path.dirname(os.path.abspath(__file__))
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    for cand in (os.path.join(here, "lib"), os.path.join(cfg, "opencode", "paf", "lib")):
+        if os.path.isdir(cand):
+            sys.path.append(cand)
+
+
+_boot()
+
+from paf_common import PlanError, ledger_paths, read_ndjson, read_plan, repo_root  # noqa: E402
+
+
+AUTO = {"formatting", "lint", "typo", "coverage", "docs", "evidence"}
+ESCALATE = {"api", "dependency", "schema", "security", "architecture", "test-integrity", "ambiguous"}
+BATCH_LIMIT = 10
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Triage open findings into auto-fix and escalate.")
+    ap.add_argument("--plan", required=True)
+    ap.add_argument("--target", required=True, help="plan, phase:P01 or final")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--fix-files", type=int, help="files the drafted fix would touch")
+    ap.add_argument("--fix-lines", type=int, help="lines the drafted fix would change")
+    args = ap.parse_args()
+
+    repo = repo_root()
+    path = os.path.abspath(args.plan)
+    try:
+        data, _ = read_plan(path)
+    except (OSError, PlanError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    slug = str(data.get("plan") or "")
+    target = args.target
+    if target not in ("plan", "final"):
+        if not target.startswith("phase:"):
+            print("error: target must be plan, final or phase:<id>", file=sys.stderr)
+            return 1
+        phase_id = target.split(":", 1)[1]
+        if not any(isinstance(p, dict) and p.get("id") == phase_id for p in data.get("phases") or []):
+            print("error: unknown phase: %s" % phase_id, file=sys.stderr)
+            return 1
+
+    ledgers = ledger_paths(repo, slug)
+    try:
+        findings = read_ndjson(ledgers["findings"])
+        remediations = read_ndjson(ledgers["remediations"])
+    except PlanError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    open_findings = [
+        f for f in findings
+        if f.get("plan") == slug and f.get("target") == args.target and f.get("status") == "open"
+    ]
+
+    budget = data.get("budget") or {}
+    max_rounds = budget.get("max_remediation_rounds", 2)
+    try:
+        max_rounds = int(max_rounds)
+    except (TypeError, ValueError):
+        max_rounds = 2
+    rounds = len({r.get("round") for r in remediations if r.get("target") == args.target})
+    exhausted = rounds >= max_rounds
+
+    auto = []
+    escalate = []
+
+    for finding in open_findings:
+        fid = finding.get("id")
+        category = finding.get("category")
+        reason = None
+
+        if finding.get("judgment") is True:
+            reason = "judgment required"
+        elif category not in AUTO and category not in ESCALATE:
+            reason = "unknown category"
+        elif category in ESCALATE:
+            reason = "category requires judgment"
+        elif category == "plan-hygiene" and data.get("status") != "draft":
+            reason = "plan is no longer a draft"
+        elif exhausted:
+            reason = "remediation round limit reached"
+
+        if reason:
+            escalate.append({"id": fid, "reason": reason})
+        else:
+            auto.append(fid)
+
+    if args.fix_files is not None and args.fix_files > 3:
+        for fid in auto:
+            escalate.append({"id": fid, "reason": "fix touches more than 3 files"})
+        auto = []
+    if args.fix_lines is not None and args.fix_lines > 200:
+        for fid in auto:
+            escalate.append({"id": fid, "reason": "fix changes more than 200 lines"})
+        auto = []
+
+    if len(auto) > BATCH_LIMIT:
+        overflow = auto[BATCH_LIMIT:]
+        auto = auto[:BATCH_LIMIT]
+        for fid in overflow:
+            escalate.append({"id": fid, "reason": "batch limit"})
+
+    decision = {
+        "plan": slug,
+        "target": args.target,
+        "round": rounds + 1,
+        "max_rounds": max_rounds,
+        "auto": auto,
+        "escalate": escalate,
+    }
+
+    if args.json:
+        print(json.dumps(decision, indent=2))
+    else:
+        print("target: %s  round: %d/%d" % (args.target, rounds + 1, max_rounds))
+        if auto:
+            print("auto: " + ", ".join(str(x) for x in auto))
+        for item in escalate:
+            print("escalate: %s (%s)" % (item["id"], item["reason"]))
+        if not auto and not escalate:
+            print("no open findings")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

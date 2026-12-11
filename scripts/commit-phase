@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+
+def _boot():
+    sys.dont_write_bytecode = True
+    here = os.path.dirname(os.path.abspath(__file__))
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    for cand in (os.path.join(here, "lib"), os.path.join(cfg, "opencode", "paf", "lib")):
+        if os.path.isdir(cand):
+            sys.path.append(cand)
+
+
+_boot()
+
+from paf_common import (  # noqa: E402
+    PlanError, git, ledger_paths, read_ndjson, read_plan, repo_root, scope_ok,
+)
+
+
+def status_paths(repo):
+    out = subprocess.run(
+        ["git", "status", "--porcelain", "-z"], cwd=repo, capture_output=True, text=True,
+    )
+    paths = []
+    if out.returncode != 0:
+        return paths
+    entries = out.stdout.split("\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        code = entry[:2]
+        path = entry[3:]
+        if code and code[0] in ("R", "C"):
+            i += 1
+        if code.strip() == "!!" or not path:
+            continue
+        paths.append(path)
+    return sorted(set(paths))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Commit a verified phase, or the final state, within scope.")
+    ap.add_argument("--plan", required=True)
+    ap.add_argument("--phase", help="phase id")
+    ap.add_argument("--final", action="store_true")
+    ap.add_argument("--message", help="commit message")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    if bool(args.phase) == bool(args.final):
+        print("error: pass exactly one of --phase or --final", file=sys.stderr)
+        return 1
+
+    repo = repo_root()
+    path = os.path.abspath(args.plan)
+    rel = os.path.relpath(path, repo)
+    try:
+        data, _ = read_plan(path)
+    except (OSError, PlanError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    validator = os.path.join(here, "validate-plan")
+    if not os.path.exists(validator):
+        validator = shutil.which("paf-validate-plan")
+    if not validator:
+        print("error: paf-validate-plan not found", file=sys.stderr)
+        return 1
+    command = [validator] if os.access(validator, os.X_OK) else [sys.executable, validator]
+    check = subprocess.run(command + ["--plan", path], capture_output=True, text=True)
+    if check.returncode != 0:
+        sys.stderr.write(check.stdout)
+        sys.stderr.write(check.stderr)
+        print("error: plan validation failed", file=sys.stderr)
+        return 1
+
+    slug = str(data.get("plan") or "")
+    mode = (data.get("git") or {}).get("checkpoints", "none")
+    if args.phase and mode not in ("phase",):
+        print("error: git.checkpoints is %r; phase commits are not authorized" % mode, file=sys.stderr)
+        return 1
+    if args.final and mode not in ("phase", "final"):
+        print("error: git.checkpoints is %r; final commits are not authorized" % mode, file=sys.stderr)
+        return 1
+
+    research = [str(x) for x in (data.get("research") or [])]
+    preexisting = [str(x) for x in (data.get("preexisting_dirty") or [])]
+
+    def allowed(p):
+        if p == rel or p in research:
+            return True
+        return scope_ok(p, scope)
+
+    if args.final:
+        if data.get("final_status") != "verified":
+            print("error: final_status is not verified", file=sys.stderr)
+            return 1
+        pending = [
+            p.get("id") for p in (data.get("phases") or [])
+            if isinstance(p, dict) and p.get("status") != "verified"
+        ]
+        if pending:
+            print("error: phases not verified: %s" % ", ".join(str(x) for x in pending), file=sys.stderr)
+            return 1
+        scope = []
+        for phase in data.get("phases") or []:
+            scope.extend(str(x) for x in (phase.get("scope") or []))
+            for amendment in data.get("amendments") or []:
+                if isinstance(amendment, dict) and amendment.get("phase") == phase.get("id"):
+                    scope.extend(str(x) for x in (amendment.get("paths") or []))
+        label = "final"
+        evidence_id = "final"
+    else:
+        phase = None
+        for item in data.get("phases") or []:
+            if isinstance(item, dict) and item.get("id") == args.phase:
+                phase = item
+                break
+        if phase is None:
+            print("error: phase not found: %s" % args.phase, file=sys.stderr)
+            return 1
+        if phase.get("status") != "verified":
+            print("error: phase %s is not verified" % args.phase, file=sys.stderr)
+            return 1
+        scope = [str(x) for x in (phase.get("scope") or [])]
+        for amendment in data.get("amendments") or []:
+            if isinstance(amendment, dict) and amendment.get("phase") == args.phase:
+                scope.extend(str(x) for x in (amendment.get("paths") or []))
+        label = "%s: %s" % (args.phase, phase.get("name") or "")
+        evidence_id = args.phase
+
+    ledgers = ledger_paths(repo, slug)
+    try:
+        evidence = read_ndjson(ledgers["evidence"])
+    except PlanError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+    matches = [
+        e for e in evidence
+        if e.get("phase") == evidence_id and e.get("result") == "verified" and e.get("revision")
+    ]
+    if not matches:
+        print("error: no passing evidence for %s" % evidence_id, file=sys.stderr)
+        return 1
+    revision = matches[-1].get("revision")
+
+    changed = status_paths(repo)
+    unrelated = [p for p in changed if not allowed(p) and p not in preexisting]
+    if unrelated:
+        print("error: refusing to commit unrelated changes:", file=sys.stderr)
+        for item in unrelated:
+            print("  %s" % item, file=sys.stderr)
+        return 1
+
+    commit_paths = [p for p in changed if allowed(p) and p not in preexisting]
+    if not commit_paths:
+        print("error: nothing to commit", file=sys.stderr)
+        return 1
+
+    message = args.message
+    if not message:
+        if args.final:
+            message = "plan %s: final\n\nEvidence: %s\n" % (slug, revision)
+        else:
+            message = "phase %s\n\nEvidence: %s\n" % (label, revision)
+
+    if args.dry_run:
+        print("would commit %d file(s):" % len(commit_paths))
+        for item in commit_paths:
+            print("  %s" % item)
+        print("message: %s" % message.splitlines()[0])
+        return 0
+
+    add = subprocess.run(["git", "add", "--"] + commit_paths, cwd=repo, capture_output=True, text=True)
+    if add.returncode != 0:
+        print(add.stderr, file=sys.stderr)
+        return 1
+    commit = subprocess.run(
+        ["git", "commit", "-m", message, "--"] + commit_paths,
+        cwd=repo, capture_output=True, text=True,
+    )
+    if commit.returncode != 0:
+        print(commit.stdout)
+        print(commit.stderr, file=sys.stderr)
+        return 1
+    sha = git(["rev-parse", "HEAD"], repo).strip()
+    print("committed %s (%d file(s))" % (sha, len(commit_paths)))
+    if preexisting:
+        print("left pre-existing changes untouched: %s" % ", ".join(preexisting))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

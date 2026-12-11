@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import re
+import sys
+
+
+def _boot():
+    sys.dont_write_bytecode = True
+    here = os.path.dirname(os.path.abspath(__file__))
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    for cand in (os.path.join(here, "lib"), os.path.join(cfg, "opencode", "paf", "lib")):
+        if os.path.isdir(cand):
+            sys.path.append(cand)
+
+
+_boot()
+
+from paf_common import (  # noqa: E402
+    PlanError, git_ok, ledger_paths, read_ndjson, read_plan, repo_root,
+    worktree_digest,
+)
+
+
+PHASE_STATUS = {"pending", "ready", "in_progress", "verified", "blocked"}
+PLAN_STATUS = {"draft", "approved", "active", "complete"}
+FINAL_STATUS = {"pending", "verified", "blocked"}
+PROFILES = {"fast", "standard", "rigorous"}
+PLACEHOLDER = re.compile(r"<[^>]+>")
+
+
+def fail(errors, msg):
+    errors.append(msg)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Validate a paf plan doc.")
+    ap.add_argument("--plan", required=True, help="path to docs/plans/<slug>.md")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+
+    repo = repo_root()
+    path = os.path.abspath(args.plan)
+    rel = os.path.relpath(path, repo)
+    errors = []
+    warnings = []
+
+    if rel.startswith(".."):
+        print("error: plan is outside the repository", file=sys.stderr)
+        return 1
+    if not rel.startswith("docs/plans/") or not rel.endswith(".md"):
+        fail(errors, "plan doc must live in docs/plans/*.md (got %s)" % rel)
+
+    try:
+        data, _ = read_plan(path)
+    except (OSError, PlanError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    schema = data.get("schema")
+    if schema != 1:
+        fail(errors, "unsupported schema: %r" % schema)
+
+    slug = data.get("plan")
+    if not isinstance(slug, str) or not slug:
+        fail(errors, "missing plan slug")
+        slug = "unknown"
+    elif slug != os.path.splitext(os.path.basename(path))[0]:
+        fail(errors, "plan slug %r must match filename %r" % (
+            slug, os.path.splitext(os.path.basename(path))[0]))
+
+    status = data.get("status")
+    if status not in PLAN_STATUS:
+        fail(errors, "invalid plan status: %r" % status)
+
+    profile = data.get("profile") or "standard"
+    if profile not in PROFILES:
+        fail(errors, "invalid profile: %r" % profile)
+
+    research = data.get("research") or []
+    if not isinstance(research, list):
+        fail(errors, "research must be a list")
+        research = []
+    for item in research:
+        item = str(item)
+        if not item.startswith("docs/research/"):
+            fail(errors, "research doc must live in docs/research/: %s" % item)
+        elif not os.path.exists(os.path.join(repo, item)):
+            fail(errors, "research doc not found: %s" % item)
+
+    phases = data.get("phases")
+    if not isinstance(phases, list) or not phases:
+        fail(errors, "plan must contain at least one phase")
+        phases = []
+
+    ids = []
+    graph = {}
+    for idx, phase in enumerate(phases):
+        if not isinstance(phase, dict):
+            fail(errors, "phase %d is not a mapping" % (idx + 1))
+            continue
+        pid = phase.get("id")
+        if not isinstance(pid, str) or not pid:
+            fail(errors, "phase %d has no id" % (idx + 1))
+            continue
+        if pid in ids:
+            fail(errors, "duplicate phase id: %s" % pid)
+        ids.append(pid)
+        deps = phase.get("depends_on") or []
+        if not isinstance(deps, list):
+            fail(errors, "%s: depends_on must be a list" % pid)
+            deps = []
+        graph[pid] = deps
+
+        if not phase.get("name"):
+            fail(errors, "%s: missing name" % pid)
+
+        scope = phase.get("scope") or []
+        if not isinstance(scope, list) or not scope:
+            fail(errors, "%s: scope must be a non-empty list" % pid)
+
+        acceptance = phase.get("acceptance") or []
+        if not isinstance(acceptance, list) or not acceptance:
+            fail(errors, "%s: acceptance must be a non-empty list" % pid)
+
+        checks = phase.get("checks") or []
+        if not isinstance(checks, list) or not checks:
+            fail(errors, "%s: at least one check is required" % pid)
+            checks = []
+        check_ids = set()
+        required = 0
+        for check in checks:
+            if not isinstance(check, dict):
+                fail(errors, "%s: check is not a mapping" % pid)
+                continue
+            cid = check.get("id")
+            if not cid:
+                fail(errors, "%s: check has no id" % pid)
+            elif cid in check_ids:
+                fail(errors, "%s: duplicate check id %s" % (pid, cid))
+            check_ids.add(cid)
+            command = check.get("command")
+            if not isinstance(command, str) or not command.strip():
+                fail(errors, "%s/%s: missing command" % (pid, cid))
+            elif PLACEHOLDER.search(command):
+                fail(errors, "%s/%s: command contains a placeholder: %s" % (pid, cid, command))
+            timeout = check.get("timeout_s", 600)
+            if not isinstance(timeout, int) or timeout <= 0:
+                fail(errors, "%s/%s: timeout_s must be a positive integer" % (pid, cid))
+            if check.get("required") is True:
+                required += 1
+        if checks and required == 0:
+            fail(errors, "%s: no required check" % pid)
+
+        pstatus = phase.get("status")
+        if pstatus not in PHASE_STATUS:
+            fail(errors, "%s: invalid status %r" % (pid, pstatus))
+
+        base = phase.get("phase_base")
+        if pstatus in ("in_progress", "verified", "blocked") and not base:
+            fail(errors, "%s: phase_base is required for status %s" % (pid, pstatus))
+        if base:
+            if not git_ok(["merge-base", "--is-ancestor", str(base), "HEAD"], repo):
+                fail(errors, "%s: phase_base %s is not an ancestor of HEAD" % (pid, base))
+
+    for pid, deps in graph.items():
+        for dep in deps:
+            if dep not in graph:
+                fail(errors, "%s: unknown dependency %s" % (pid, dep))
+
+    # cycle detection
+    state = {}
+
+    def visit(node, stack):
+        if state.get(node) == 1:
+            fail(errors, "dependency cycle: %s" % " -> ".join(stack + [node]))
+            return
+        if state.get(node) == 2:
+            return
+        state[node] = 1
+        for dep in graph.get(node, []):
+            if dep in graph:
+                visit(dep, stack + [node])
+        state[node] = 2
+
+    for pid in graph:
+        visit(pid, [])
+
+    final_checks = data.get("final_checks") or []
+    if not isinstance(final_checks, list):
+        fail(errors, "final_checks must be a list")
+        final_checks = []
+    required_final = sum(1 for c in final_checks if isinstance(c, dict) and c.get("required") is True)
+    if profile in ("standard", "rigorous") and required_final == 0:
+        fail(errors, "profile %s requires at least one required final check" % profile)
+    final_ids = set()
+    for check in final_checks:
+        if not isinstance(check, dict):
+            fail(errors, "final check is not a mapping")
+            continue
+        cid = check.get("id")
+        if not cid:
+            fail(errors, "final check has no id")
+        elif cid in final_ids:
+            fail(errors, "duplicate final check id: %s" % cid)
+        final_ids.add(cid)
+        command = check.get("command")
+        if not command:
+            fail(errors, "final/%s: missing command" % cid)
+        elif PLACEHOLDER.search(str(command)):
+            fail(errors, "final/%s: command contains a placeholder" % cid)
+        timeout = check.get("timeout_s", 600)
+        if not isinstance(timeout, int) or timeout <= 0:
+            fail(errors, "final/%s: timeout_s must be a positive integer" % cid)
+
+    fstatus = data.get("final_status")
+    if fstatus not in FINAL_STATUS:
+        fail(errors, "invalid final_status: %r" % fstatus)
+
+    base_rev = data.get("base_revision")
+    if base_rev is not None and not isinstance(base_rev, (str, int)):
+        fail(errors, "base_revision must be a revision string")
+
+    git_cfg = data.get("git") or {}
+    if not isinstance(git_cfg, dict):
+        fail(errors, "git must be a mapping")
+    elif git_cfg.get("checkpoints") not in (None, "none", "phase", "final"):
+        fail(errors, "git.checkpoints must be none, phase or final")
+
+    budget_cfg = data.get("budget") or {}
+    if not isinstance(budget_cfg, dict):
+        fail(errors, "budget must be a mapping")
+    else:
+        max_phases = budget_cfg.get("max_phases", 8)
+        if not isinstance(max_phases, int) or max_phases <= 0:
+            fail(errors, "budget.max_phases must be a positive integer")
+        elif len(phases) > max_phases:
+            fail(errors, "plan has %d phases; budget.max_phases is %d" % (len(phases), max_phases))
+        for key in ("max_repair_attempts", "max_review_rounds", "max_remediation_rounds"):
+            value = budget_cfg.get(key)
+            if value is not None and (not isinstance(value, int) or value <= 0):
+                fail(errors, "budget.%s must be a positive integer" % key)
+
+    amendments = data.get("amendments") or []
+    if not isinstance(amendments, list):
+        fail(errors, "amendments must be a list")
+        amendments = []
+    for amendment in amendments:
+        if not isinstance(amendment, dict):
+            fail(errors, "amendment is not a mapping")
+            continue
+        if amendment.get("phase") not in graph:
+            fail(errors, "amendment references unknown phase: %r" % amendment.get("phase"))
+
+    # evidence consistency
+    ledgers = ledger_paths(repo, slug)
+    try:
+        evidence = read_ndjson(ledgers["evidence"])
+    except PlanError as exc:
+        fail(errors, str(exc))
+        evidence = []
+    verified_phases = {e.get("phase") for e in evidence if e.get("result") == "verified"}
+    for phase in phases:
+        if isinstance(phase, dict) and phase.get("status") == "verified":
+            if phase.get("id") not in verified_phases:
+                fail(errors, "%s: status is verified but no passing evidence exists" % phase.get("id"))
+    if fstatus == "verified" and "final" not in verified_phases:
+        fail(errors, "final_status is verified but no passing final evidence exists")
+
+    for phase in phases:
+        if not isinstance(phase, dict) or phase.get("status") != "verified":
+            continue
+        entries = [
+            e for e in evidence
+            if e.get("phase") == phase.get("id") and e.get("result") == "verified" and e.get("revision")
+        ]
+        if not entries:
+            continue
+        entry = entries[-1]
+        revision = entry.get("revision")
+        if revision and not git_ok(["merge-base", "--is-ancestor", str(revision), "HEAD"], repo):
+            warnings.append("%s: evidence revision %s is not an ancestor of HEAD" % (
+                phase.get("id"), revision))
+        stored = entry.get("worktree_digest")
+        if stored:
+            paths = (entry.get("scope") or {}).get("touched") or []
+            if worktree_digest(repo, paths) != stored:
+                warnings.append("%s: evidence may be stale; verified files changed" % phase.get("id"))
+
+    # overlap warning at the same dependency depth
+    def depth(node, seen):
+        if node in seen:
+            return 0
+        deps = [d for d in graph.get(node, []) if d in graph]
+        return 1 + max([depth(d, seen | {node}) for d in deps] or [0])
+
+    by_depth = {}
+    for pid in graph:
+        by_depth.setdefault(depth(pid, set()), []).append(pid)
+
+    def scopes_overlap(a, b):
+        a = str(a).rstrip("*").rstrip("/")
+        b = str(b).rstrip("*").rstrip("/")
+        return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+    for level, pids in by_depth.items():
+        for i in range(len(pids)):
+            for j in range(i + 1, len(pids)):
+                pa = next(p for p in phases if isinstance(p, dict) and p.get("id") == pids[i])
+                pb = next(p for p in phases if isinstance(p, dict) and p.get("id") == pids[j])
+                for sa in pa.get("scope") or []:
+                    for sb in pb.get("scope") or []:
+                        if scopes_overlap(sa, sb):
+                            warnings.append(
+                                "%s and %s can be ready together and overlap: %s / %s"
+                                % (pids[i], pids[j], sa, sb)
+                            )
+
+    if not args.quiet:
+        print("plan: %s" % rel)
+        print("profile: %s  phases: %d  status: %s" % (profile, len(phases), status))
+        for warning in warnings:
+            print("warning: %s" % warning)
+        for error in errors:
+            print("error: %s" % error)
+        if not errors:
+            print("ok")
+
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

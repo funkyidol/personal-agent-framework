@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+
+def _boot():
+    sys.dont_write_bytecode = True
+    here = os.path.dirname(os.path.abspath(__file__))
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    for cand in (os.path.join(here, "lib"), os.path.join(cfg, "opencode", "paf", "lib")):
+        if os.path.isdir(cand):
+            sys.path.append(cand)
+
+
+_boot()
+
+from paf_common import (  # noqa: E402
+    PlanError, acquire_lock, append_ndjson, digest, ensure_dir, ensure_ledger_dir,
+    git, git_ok, ledger_paths, observed_cases, read_ndjson, read_plan,
+    redact_secrets, release_lock, repo_root, scope_ok, set_phase_field,
+    set_plan_field, touched_paths, worktree_digest, write_plan,
+)
+
+
+def iso_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def find_phase(data, phase_id):
+    for phase in data.get("phases") or []:
+        if isinstance(phase, dict) and phase.get("id") == phase_id:
+            return phase
+    return None
+
+
+def revert_files(repo, files):
+    reverted = []
+    for rel in files:
+        rel = str(rel)
+        path = os.path.join(repo, rel)
+        if git_ok(["ls-files", "--error-unmatch", rel], repo):
+            subprocess.run(["git", "checkout", "HEAD", "--", rel], cwd=repo, check=False)
+            reverted.append(rel)
+        elif os.path.exists(path):
+            os.remove(path)
+            reverted.append(rel)
+    return reverted
+
+
+def run_check(check, repo, slug, phase_id, attempt, logs_dir):
+    cid = str(check.get("id") or "check")
+    command = str(check.get("command") or "")
+    cwd = str(check.get("cwd") or ".")
+    timeout = int(check.get("timeout_s") or 600)
+    workdir = os.path.join(repo, cwd)
+    env = os.environ.copy()
+    for key, value in (check.get("env") or {}).items():
+        env[str(key)] = str(value)
+
+    started = time.time()
+    result = "failed"
+    exit_code = None
+    output = ""
+    reason = None
+
+    shell = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
+    try:
+        proc = subprocess.run(
+            command, shell=True, executable=shell, cwd=workdir,
+            capture_output=True, text=True, timeout=timeout, env=env,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        exit_code = proc.returncode
+        result = "passed" if proc.returncode == 0 else "failed"
+    except subprocess.TimeoutExpired as exc:
+        result = "timeout"
+        reason = "timeout after %ss" % timeout
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode(errors="replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        output = stdout + stderr
+    except OSError as exc:
+        result = "failed"
+        reason = str(exc)
+
+    duration_ms = int((time.time() - started) * 1000)
+    observed = observed_cases(output)
+
+    min_cases = check.get("min_cases")
+    if min_cases is not None:
+        try:
+            min_cases = int(min_cases)
+        except (TypeError, ValueError):
+            min_cases = None
+        if min_cases is not None:
+            if observed is None:
+                result = "failed"
+                reason = "test count not observable; min_cases=%d" % min_cases
+            elif observed < min_cases:
+                result = "failed"
+                reason = "observed %d cases; min_cases=%d" % (observed, min_cases)
+
+    safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in cid)
+    log_name = "%s.%s.%s.%d.log" % (slug, phase_id, safe, attempt)
+    log_path = os.path.join(logs_dir, log_name)
+    ensure_dir(logs_dir)
+    with open(log_path, "w") as fh:
+        fh.write("$ %s\n" % command)
+        fh.write("cwd: %s\n" % workdir)
+        fh.write("timeout_s: %d\n" % timeout)
+        fh.write("result: %s\n" % result)
+        if reason:
+            fh.write("reason: %s\n" % reason)
+        fh.write("\n")
+        fh.write(redact_secrets(output))
+
+    tail = redact_secrets("\n".join(output.splitlines()[-100:])[-4000:])
+    record = {
+        "id": cid,
+        "command": command,
+        "cwd": cwd,
+        "result": result,
+        "exit": exit_code,
+        "duration_ms": duration_ms,
+        "observed_cases": observed,
+        "output_log": os.path.relpath(log_path, repo),
+        "output_digest": digest(output),
+        "output_tail": tail,
+    }
+    if reason:
+        record["reason"] = reason
+    return record
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Run a plan phase or the final checks and record evidence.")
+    ap.add_argument("--plan", required=True, help="path to docs/plans/<slug>.md")
+    ap.add_argument("--phase", help="phase id, for example P01")
+    ap.add_argument("--final", action="store_true", help="run final_checks")
+    ap.add_argument("--dry-run", action="store_true", help="print checks without running")
+    ap.add_argument("--baseline", action="store_true", help="record check results without changing status")
+    ap.add_argument("--revert-last-batch", action="store_true", help="revert the last clean remediation batch on failure")
+    args = ap.parse_args()
+
+    if bool(args.phase) == bool(args.final):
+        print("error: pass exactly one of --phase or --final", file=sys.stderr)
+        return 1
+    if args.baseline and args.final:
+        print("error: --baseline requires --phase", file=sys.stderr)
+        return 1
+    if args.revert_last_batch and args.final:
+        print("error: --revert-last-batch requires --phase", file=sys.stderr)
+        return 1
+
+    repo = repo_root()
+    path = os.path.abspath(args.plan)
+    rel = os.path.relpath(path, repo)
+    try:
+        data, text = read_plan(path)
+    except (OSError, PlanError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    validator = os.path.join(here, "validate-plan")
+    if not os.path.exists(validator):
+        validator = shutil.which("paf-validate-plan")
+    if not validator:
+        print("error: paf-validate-plan not found", file=sys.stderr)
+        return 1
+    command = [validator] if os.access(validator, os.X_OK) else [sys.executable, validator]
+    check = subprocess.run(
+        command + ["--plan", path], capture_output=True, text=True,
+    )
+    if check.returncode != 0:
+        sys.stderr.write(check.stdout)
+        sys.stderr.write(check.stderr)
+        print("error: plan validation failed", file=sys.stderr)
+        return 1
+
+    slug = str(data.get("plan") or "")
+    if not slug:
+        print("error: plan has no slug", file=sys.stderr)
+        return 1
+
+    ledgers = ledger_paths(repo, slug)
+    ensure_ledger_dir(ledgers["dir"])
+
+    if args.final:
+        target = "final"
+        checks = data.get("final_checks") or []
+        if not checks:
+            print("error: no final_checks declared", file=sys.stderr)
+            return 1
+        pending = [
+            p.get("id") for p in (data.get("phases") or [])
+            if isinstance(p, dict) and p.get("status") != "verified"
+        ]
+        if pending:
+            print("error: phases not verified: %s" % ", ".join(str(x) for x in pending), file=sys.stderr)
+            return 1
+        declared_scope = []
+        excluded = []
+        touched = []
+        scope_pass = True
+        phase_base = None
+    else:
+        target = str(args.phase)
+        phase = find_phase(data, target)
+        if phase is None:
+            print("error: phase not found: %s" % target, file=sys.stderr)
+            return 1
+        if phase.get("status") == "pending" and not args.baseline:
+            print("error: phase %s is pending; set it ready after dependencies are verified" % target, file=sys.stderr)
+            return 1
+        checks = phase.get("checks") or []
+        if not checks:
+            print("error: phase has no checks: %s" % target, file=sys.stderr)
+            return 1
+        phase_base = phase.get("phase_base")
+        if not phase_base:
+            if args.baseline:
+                phase_base = git(["rev-parse", "HEAD"], repo).strip()
+            else:
+                print("error: phase_base is not set; set it before running the phase", file=sys.stderr)
+                return 1
+        if not git_ok(["merge-base", "--is-ancestor", str(phase_base), "HEAD"], repo):
+            print("error: phase_base %s is not an ancestor of HEAD" % phase_base, file=sys.stderr)
+            return 1
+
+        declared_scope = [str(x) for x in (phase.get("scope") or [])]
+        amendment_paths = []
+        for amendment in data.get("amendments") or []:
+            if isinstance(amendment, dict) and amendment.get("phase") == target:
+                amendment_paths.extend(str(x) for x in (amendment.get("paths") or []))
+        effective_scope = declared_scope + amendment_paths
+        excluded = [str(x) for x in (data.get("preexisting_dirty") or [])]
+        excluded.append(rel)
+        for item in data.get("research") or []:
+            excluded.append(str(item))
+        touched = [
+            p for p in touched_paths(repo, str(phase_base))
+            if not p.startswith(".opencode/") and p not in excluded
+        ]
+        out_of_scope = [p for p in touched if not scope_ok(p, effective_scope)]
+        scope_pass = not out_of_scope
+
+    if args.dry_run:
+        print("plan: %s" % rel)
+        print("target: %s" % target)
+        if phase_base:
+            print("phase_base: %s" % phase_base)
+            print("scope: %s" % ", ".join(declared_scope))
+            if amendment_paths:
+                print("amendments: %s" % ", ".join(amendment_paths))
+            if not scope_pass:
+                print("out of scope: %s" % ", ".join(out_of_scope))
+        for check in checks:
+            print("check %s: %s (cwd=%s, timeout=%ss)" % (
+                check.get("id"), check.get("command"),
+                check.get("cwd") or ".", check.get("timeout_s") or 600,
+            ))
+        return 0
+
+    try:
+        acquire_lock(ledgers["lock"])
+    except PlanError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    try:
+        try:
+            evidence = read_ndjson(ledgers["evidence"])
+        except PlanError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 1
+        attempt = 1 + sum(1 for e in evidence if e.get("phase") == target)
+
+        max_attempts = int((data.get("budget") or {}).get("max_repair_attempts", 2) or 2)
+        if not args.baseline:
+            blocked_count = sum(
+                1 for e in evidence
+                if e.get("phase") == target and e.get("result") == "blocked" and not e.get("baseline")
+            )
+            current_status = data.get("final_status") if target == "final" else phase.get("status")
+            if current_status != "verified" and blocked_count >= max_attempts:
+                print(
+                    "error: repair budget exhausted for %s (%d blocked attempts); replan or escalate"
+                    % (target, blocked_count),
+                    file=sys.stderr,
+                )
+                return 1
+
+        started = iso_now()
+        revision = git(["rev-parse", "HEAD"], repo).strip()
+        results = []
+        for check in checks:
+            results.append(run_check(check, repo, slug, target, attempt, ledgers["logs"]))
+
+        if not args.final:
+            touched = [
+                p for p in touched_paths(repo, str(phase_base))
+                if not p.startswith(".opencode/") and p not in excluded
+            ]
+            out_of_scope = [p for p in touched if not scope_ok(p, effective_scope)]
+            scope_pass = not out_of_scope
+
+        required_ok = True
+        for check, result in zip(checks, results):
+            required = check.get("required", True)
+            if required and result["result"] != "passed":
+                required_ok = False
+
+        verified = required_ok and scope_pass
+        reverted = []
+        if not args.baseline and not verified and args.revert_last_batch:
+            try:
+                remediations = read_ndjson(ledgers["remediations"])
+            except PlanError as exc:
+                print("error: %s" % exc, file=sys.stderr)
+                return 1
+            batch = None
+            found = False
+            for item in reversed(remediations):
+                if (
+                    item.get("target") == target
+                    and item.get("clean_at_start") is True
+                    and item.get("result") in ("fixed", "partial")
+                    and item.get("files")
+                ):
+                    batch = item
+                    found = True
+                    break
+            if batch:
+                batch_files = [str(x) for x in (batch.get("files") or [])]
+                outside = [f for f in batch_files if not scope_ok(f, effective_scope)]
+                if outside:
+                    print(
+                        "warning: refusing to revert files outside the phase scope: %s"
+                        % ", ".join(outside),
+                        file=sys.stderr,
+                    )
+                    batch = None
+            if batch:
+                reverted = revert_files(repo, batch.get("files") or [])
+                if reverted:
+                    append_ndjson(ledgers["remediations"], {
+                        "schema": 1,
+                        "plan": slug,
+                        "target": target,
+                        "round": batch.get("round"),
+                        "finding_ids": batch.get("finding_ids") or [],
+                        "owner": batch.get("owner"),
+                        "files": reverted,
+                        "clean_at_start": True,
+                        "result": "reverted",
+                        "checks": "failed",
+                        "at": iso_now(),
+                    })
+            else:
+                if not found:
+                    print("warning: no revertible remediation batch for %s" % target, file=sys.stderr)
+
+        entry = {
+            "schema": 1,
+            "plan": slug,
+            "plan_doc": rel,
+            "phase": target,
+            "attempt": attempt,
+            "phase_base": phase_base,
+            "revision": revision,
+            "started": started,
+            "finished": iso_now(),
+            "scope": {
+                "declared": declared_scope,
+                "amendments": amendment_paths if not args.final else [],
+                "excluded": excluded,
+                "touched": touched,
+                "ok": scope_pass,
+            },
+            "worktree_digest": worktree_digest(repo, touched),
+            "checks": results,
+            "result": "baseline" if args.baseline else ("verified" if verified else "blocked"),
+        }
+        if args.baseline:
+            entry["baseline"] = True
+        if not scope_pass:
+            entry["out_of_scope"] = out_of_scope
+        if reverted:
+            entry["reverted"] = reverted
+
+        append_ndjson(ledgers["evidence"], entry)
+
+        if args.baseline:
+            print("baseline %s: %d/%d checks passed (status unchanged)" % (
+                target, sum(1 for r in results if r["result"] == "passed"), len(results)))
+            print("evidence: %s" % os.path.relpath(ledgers["evidence"], repo))
+            return 0
+
+        if args.final:
+            text = set_plan_field(text, "final_status", "verified" if verified else "blocked")
+            if verified and data.get("status") in ("active", "approved"):
+                text = set_plan_field(text, "status", "complete")
+        else:
+            text = set_phase_field(text, target, "status", "verified" if verified else "blocked")
+        write_plan(path, text)
+
+        if verified:
+            print("verified %s: %d/%d checks passed" % (target, sum(1 for r in results if r["result"] == "passed"), len(results)))
+        else:
+            reasons = []
+            if not scope_pass:
+                reasons.append("out of scope: " + ", ".join(out_of_scope))
+            for result in results:
+                if result["result"] != "passed":
+                    reasons.append("%s=%s%s" % (
+                        result["id"], result["result"],
+                        (" (" + result["reason"] + ")") if result.get("reason") else "",
+                    ))
+            print("blocked %s: %s" % (target, "; ".join(reasons)))
+        print("evidence: %s" % os.path.relpath(ledgers["evidence"], repo))
+        return 0 if verified else 1
+    finally:
+        release_lock(ledgers["lock"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
