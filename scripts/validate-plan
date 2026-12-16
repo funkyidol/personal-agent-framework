@@ -27,10 +27,368 @@ PLAN_STATUS = {"draft", "approved", "active", "complete"}
 FINAL_STATUS = {"pending", "verified", "blocked"}
 PROFILES = {"fast", "standard", "rigorous"}
 PLACEHOLDER = re.compile(r"<[^>]+>")
+SUPPORTED_SCHEMAS = (1, 2)
+HUMAN_REQUIRED = ("Goal", "Decisions", "Risks", "Review log", "Phase log", "Outcome")
+STATUS_TOKENS = (
+    "draft", "approved", "active", "complete", "pending", "in_progress",
+    "verified", "blocked",
+)
+STATUS_TOKEN_RE = re.compile(
+    r"\b(?:%s)\b" % "|".join(STATUS_TOKENS), re.IGNORECASE
+)
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+PHASE_HEADING_PREFIX_RE = re.compile(r"^([A-Za-z0-9_.-]+) — ")
+PHASE_POINTER_RE = re.compile(
+    r"^([A-Za-z0-9_.-]+): Human plan / ([A-Za-z0-9_.-]+) — (.+)$"
+)
+ACCEPTANCE_LABEL_RE = re.compile(r"^ {0,3}\*\*Acceptance\*\*[ \t]*$")
+HTML_ANCHOR_RE = re.compile(
+    r"</a\s*>|<a\s+(?:[^>]*\s)?(?:id|name)\s*=", re.IGNORECASE
+)
 
 
 def fail(errors, msg):
     errors.append(msg)
+
+
+def parse_heading(line):
+    match = HEADING_RE.match(line)
+    if not match:
+        return None
+    return len(match.group(1)), (match.group(2) or "").strip()
+
+
+def visible_body_lines(text):
+    lines = text.split("\n")
+    end = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end = idx
+            break
+    if end is None:
+        return []
+    out = []
+    fence_char = None
+    fence_len = 0
+    for num, raw in enumerate(lines[end + 1:], end + 2):
+        line = raw.rstrip("\r")
+        if fence_char:
+            close = re.match(
+                r"^ {0,3}(%s{%d,})[ \t]*$" % (re.escape(fence_char), fence_len),
+                line,
+            )
+            if close:
+                fence_char = None
+                fence_len = 0
+            continue
+        opening = FENCE_OPEN_RE.match(line)
+        if opening:
+            fence_char = opening.group(1)[0]
+            fence_len = len(opening.group(1))
+            continue
+        out.append((num, line))
+    return out
+
+
+def split_top_sections(visible):
+    sections = []
+    current_name = None
+    current_lines = []
+    for num, line in visible:
+        heading = parse_heading(line)
+        if heading and heading[0] == 2:
+            sections.append((current_name, current_lines))
+            current_name = heading[1]
+            current_lines = []
+        else:
+            current_lines.append((num, line))
+    sections.append((current_name, current_lines))
+    return sections
+
+
+def validate_acceptance(pid, section, errors, fail):
+    labels = [
+        idx for idx, (_, line) in enumerate(section)
+        if ACCEPTANCE_LABEL_RE.match(line)
+    ]
+    if not labels:
+        fail(errors, "%s: missing **Acceptance** block in Human plan phase section" % pid)
+        return
+    if len(labels) > 1:
+        fail(errors, "%s: duplicate **Acceptance** label in Human plan phase section" % pid)
+    bullets = 0
+    for _, line in section[labels[0] + 1:]:
+        if parse_heading(line):
+            break
+        if not line.strip():
+            continue
+        if line.startswith("- ") and line[2:].strip():
+            bullets += 1
+            continue
+        fail(
+            errors,
+            "%s: non-bullet line inside **Acceptance** block: %s" % (pid, line.strip()[:120]),
+        )
+    if bullets == 0:
+        fail(errors, "%s: **Acceptance** block requires at least one - bullet" % pid)
+
+
+def validate_phase_pattern_headings(lines, phase_names, errors, fail, context, seen=None):
+    if seen is None:
+        seen = set()
+    for _, line in lines:
+        heading = parse_heading(line)
+        if not heading or heading[0] != 3:
+            continue
+        match = PHASE_HEADING_PREFIX_RE.match(heading[1])
+        if not match:
+            continue
+        pid = match.group(1)
+        if pid not in phase_names:
+            fail(
+                errors,
+                "%s: phase heading %s references unknown phase id: ### %s"
+                % (pid, context, heading[1]),
+            )
+            continue
+        if pid in seen:
+            fail(
+                errors,
+                "%s: duplicate phase heading %s: ### %s" % (pid, context, heading[1]),
+            )
+            continue
+        seen.add(pid)
+    return seen
+
+
+def validate_human_plan(lines, phase_names, errors, fail, prior_phase_ids=None):
+    prior_phase_ids = prior_phase_ids or set()
+    headings = {}
+    for idx, (_, line) in enumerate(lines):
+        heading = parse_heading(line)
+        if heading:
+            headings[idx] = heading
+
+    required_found = {}
+    for idx, (level, text) in headings.items():
+        if level == 3 and text in HUMAN_REQUIRED:
+            required_found.setdefault(text, []).append(idx)
+    for name in HUMAN_REQUIRED:
+        found = required_found.get(name, [])
+        if not found:
+            fail(errors, "Human plan is missing required heading: ### %s" % name)
+        elif len(found) > 1:
+            fail(errors, "Human plan has duplicate heading: ### %s" % name)
+
+    seen_phases = {}
+    for idx in sorted(headings):
+        level, text = headings[idx]
+        if level != 3:
+            continue
+        match = PHASE_HEADING_PREFIX_RE.match(text)
+        if not match:
+            continue
+        pid = match.group(1)
+        if pid not in phase_names:
+            fail(
+                errors,
+                "%s: Human plan phase heading references unknown phase id: ### %s"
+                % (pid, text),
+            )
+            continue
+        if pid in seen_phases:
+            fail(errors, "%s: duplicate Human plan phase heading: ### %s" % (pid, text))
+            continue
+        if pid in prior_phase_ids:
+            fail(
+                errors,
+                "%s: duplicate phase heading across schema 2 body: ### %s" % (pid, text),
+            )
+        actual_name = text[match.end():]
+        expected_name = phase_names[pid]
+        if actual_name != expected_name:
+            fail(
+                errors,
+                "%s: Human plan phase heading name %r must equal frontmatter name %r"
+                % (pid, actual_name, expected_name),
+            )
+        end = len(lines)
+        for j in range(idx + 1, len(lines)):
+            if j in headings and headings[j][0] <= 3:
+                end = j
+                break
+        seen_phases[pid] = lines[idx + 1:end]
+
+    for pid, name in phase_names.items():
+        if pid not in seen_phases:
+            fail(
+                errors,
+                "%s: missing Human plan phase heading: ### %s — %s" % (pid, pid, name),
+            )
+    for pid, section in seen_phases.items():
+        validate_acceptance(pid, section, errors, fail)
+
+
+def validate_machine_plan(lines, phase_names, errors, fail):
+    seen_headings = set()
+    current = None
+    seen_pointers = set()
+    pointer_bullets = 0
+    static_bullets = 0
+
+    for _, line in lines:
+        if not line.strip():
+            continue
+        heading = parse_heading(line)
+        if heading:
+            level, text = heading
+            if level != 3 or text not in ("Phase pointers", "Static pointers"):
+                fail(
+                    errors,
+                    "Machine plan: unexpected heading (only ### Phase pointers and "
+                    "### Static pointers are allowed): %s" % line.strip()[:120],
+                )
+                current = None
+                continue
+            if text in seen_headings:
+                fail(errors, "Machine plan: duplicate ### %s heading" % text)
+                current = text
+                continue
+            seen_headings.add(text)
+            current = text
+            continue
+        if not line.startswith("- "):
+            fail(errors, "Machine plan: unexpected non-bullet content: %s" % line.strip()[:120])
+            continue
+        content = line[2:].strip()
+        if not content:
+            if current == "Static pointers":
+                fail(errors, "Machine plan: ### Static pointers bullets must be non-empty")
+            elif current:
+                fail(errors, "Machine plan: ### %s bullet must be non-empty" % current)
+            else:
+                fail(errors, "Machine plan: empty bullet outside a section")
+            continue
+        if current is None:
+            fail(
+                errors,
+                "Machine plan: bullet outside ### Phase pointers or ### Static pointers: %s"
+                % content[:120],
+            )
+            continue
+        if current == "Static pointers":
+            static_bullets += 1
+            continue
+        pointer_bullets += 1
+        match = PHASE_POINTER_RE.match(content)
+        if not match:
+            fail(
+                errors,
+                "Machine plan: malformed phase pointer (expected "
+                "- <ID>: Human plan / <ID> — <name>): %s" % content[:120],
+            )
+            continue
+        src_id, ref_id, name = match.group(1), match.group(2), match.group(3)
+        if src_id not in phase_names:
+            fail(errors, "Machine plan: phase pointer references unknown phase id: %s" % src_id)
+            continue
+        if ref_id != src_id:
+            fail(
+                errors,
+                "%s: Machine plan phase pointer must reference Human plan / %s — %s (got %s)"
+                % (src_id, src_id, phase_names[src_id], ref_id),
+            )
+            continue
+        expected_name = phase_names[src_id]
+        if name != expected_name:
+            fail(
+                errors,
+                "%s: Machine plan phase pointer name %r must equal frontmatter name %r"
+                % (src_id, name, expected_name),
+            )
+        if src_id in seen_pointers:
+            fail(errors, "%s: duplicate Machine plan phase pointer" % src_id)
+            continue
+        seen_pointers.add(src_id)
+
+    for name in ("Phase pointers", "Static pointers"):
+        if name not in seen_headings:
+            fail(errors, "Machine plan is missing required heading: ### %s" % name)
+    if "Phase pointers" in seen_headings:
+        if pointer_bullets == 0:
+            fail(errors, "Machine plan: ### Phase pointers requires at least one bullet")
+        for pid in phase_names:
+            if pid not in seen_pointers:
+                fail(errors, "%s: missing Machine plan phase pointer" % pid)
+    if "Static pointers" in seen_headings and static_bullets == 0:
+        fail(errors, "Machine plan: ### Static pointers requires at least one non-empty - bullet")
+
+    for _, line in lines:
+        found = set()
+        for match in STATUS_TOKEN_RE.finditer(line):
+            token = match.group(0).lower()
+            if token in found:
+                continue
+            found.add(token)
+            pid_match = re.match(r"^-\s+([A-Za-z0-9_.-]+):", line.strip())
+            where = "Machine plan"
+            if pid_match:
+                where = "Machine plan (%s)" % pid_match.group(1)
+            fail(
+                errors,
+                "%s: forbidden status token %r in line: %s"
+                % (where, token, line.strip()[:120]),
+            )
+
+
+def validate_schema2_body(text, phase_names, errors, fail):
+    visible = visible_body_lines(text)
+    for num, line in visible:
+        if HTML_ANCHOR_RE.search(line):
+            fail(
+                errors,
+                "schema 2 body must not contain HTML anchor tags (line %d): %s"
+                % (num, line.strip()[:120]),
+            )
+
+    sections = split_top_sections(visible)
+    named = sections[1:]
+    human = [(name, lines) for name, lines in named if name == "Human plan"]
+    machine = [(name, lines) for name, lines in named if name == "Machine plan"]
+
+    outside_lines = []
+    for idx, (name, lines) in enumerate(sections):
+        if idx > 0 and name in ("Human plan", "Machine plan"):
+            continue
+        outside_lines.extend(lines)
+    prior_phase_ids = validate_phase_pattern_headings(
+        outside_lines, phase_names, errors, fail,
+        "outside Human plan or Machine plan",
+    )
+
+    for name, _ in named:
+        if name not in ("Human plan", "Machine plan"):
+            fail(errors, "unexpected top-level heading in schema 2 body: ## %s" % name)
+    if not human:
+        fail(errors, "schema 2 body is missing required heading: ## Human plan")
+    elif len(human) > 1:
+        fail(errors, "schema 2 body has duplicate ## Human plan headings (%d)" % len(human))
+    if not machine:
+        fail(errors, "schema 2 body is missing required heading: ## Machine plan")
+    elif len(machine) > 1:
+        fail(errors, "schema 2 body has duplicate ## Machine plan headings (%d)" % len(machine))
+    if human and machine:
+        first_human = next(i for i, (name, _) in enumerate(named) if name == "Human plan")
+        first_machine = next(i for i, (name, _) in enumerate(named) if name == "Machine plan")
+        if first_machine < first_human:
+            fail(errors, "schema 2 body must place ## Human plan before ## Machine plan")
+    if human:
+        validate_human_plan(
+            human[0][1], phase_names, errors, fail, prior_phase_ids
+        )
+    if machine:
+        validate_machine_plan(machine[0][1], phase_names, errors, fail)
 
 
 def main():
@@ -52,14 +410,14 @@ def main():
         fail(errors, "plan doc must live in docs/plans/*.md (got %s)" % rel)
 
     try:
-        data, _ = read_plan(path)
+        data, text = read_plan(path)
     except (OSError, PlanError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1
 
     schema = data.get("schema")
-    if schema != 1:
-        fail(errors, "unsupported schema: %r" % schema)
+    if schema not in SUPPORTED_SCHEMAS:
+        fail(errors, "unsupported schema: %r (supported: 1, 2)" % schema)
 
     slug = data.get("plan")
     if not isinstance(slug, str) or not slug:
@@ -95,6 +453,7 @@ def main():
 
     ids = []
     graph = {}
+    phase_names = {}
     for idx, phase in enumerate(phases):
         if not isinstance(phase, dict):
             fail(errors, "phase %d is not a mapping" % (idx + 1))
@@ -112,16 +471,47 @@ def main():
             deps = []
         graph[pid] = deps
 
-        if not phase.get("name"):
+        name = phase.get("name")
+        if not name:
             fail(errors, "%s: missing name" % pid)
+        elif schema == 2 and not isinstance(name, str):
+            fail(errors, "%s: name must be a string" % pid)
+        elif schema == 2:
+            phase_names[pid] = name
+
+        if schema == 2:
+            human_ref = phase.get("human_ref")
+            if human_ref is None:
+                fail(errors, "%s: human_ref is required in schema 2 (must equal phase id %s)" % (pid, pid))
+            elif human_ref != pid:
+                fail(errors, "%s: human_ref must equal phase id %r (got %r)" % (pid, pid, human_ref))
+            expected_acceptance_ref = pid + ".acceptance"
+            acceptance_ref = phase.get("acceptance_ref")
+            if acceptance_ref is None:
+                fail(
+                    errors,
+                    "%s: acceptance_ref is required in schema 2 (must equal %r)"
+                    % (pid, expected_acceptance_ref),
+                )
+            elif acceptance_ref != expected_acceptance_ref:
+                fail(
+                    errors,
+                    "%s: acceptance_ref must equal %r (got %r)"
+                    % (pid, expected_acceptance_ref, acceptance_ref),
+                )
 
         scope = phase.get("scope") or []
         if not isinstance(scope, list) or not scope:
             fail(errors, "%s: scope must be a non-empty list" % pid)
 
-        acceptance = phase.get("acceptance") or []
-        if not isinstance(acceptance, list) or not acceptance:
-            fail(errors, "%s: acceptance must be a non-empty list" % pid)
+        acceptance = phase.get("acceptance")
+        if schema == 2:
+            if acceptance is not None and not isinstance(acceptance, list):
+                fail(errors, "%s: acceptance must be a list when present" % pid)
+        else:
+            acceptance = acceptance or []
+            if not isinstance(acceptance, list) or not acceptance:
+                fail(errors, "%s: acceptance must be a non-empty list" % pid)
 
         checks = phase.get("checks") or []
         if not isinstance(checks, list) or not checks:
@@ -162,6 +552,9 @@ def main():
         if base:
             if not git_ok(["merge-base", "--is-ancestor", str(base), "HEAD"], repo):
                 fail(errors, "%s: phase_base %s is not an ancestor of HEAD" % (pid, base))
+
+    if schema == 2:
+        validate_schema2_body(text, phase_names, errors, fail)
 
     for pid, deps in graph.items():
         for dep in deps:
