@@ -39,6 +39,19 @@ Rules:
 - Workers cannot launch subagents.
 - A worker report is not verification.
 
+## 3a. Role effort policy
+
+| Role | Effort | Variant pin |
+|---|---|---|
+| `paf-planner` | `max` | `provider/model#max` |
+| `paf-reviewer` | `max` | `provider/model#max` |
+| `paf-researcher` | `max` | `provider/model#max` |
+| `paf-test-specialist` | `max` | `provider/model#max` |
+| `paf-implementer` | `high` | `provider/model#high` |
+| `paf-coordinator` | `high` | `provider/model#high` |
+
+Mechanism: effort is pinned in OpenCode config via `agents.<role>.model` using a model variant (`provider/model#variant`). All roles share the same base `provider/model`; only the `#variant` suffix changes, so this is variant selection, not model switching. Markdown agents support `description`, `mode`, `steps`, `permissions` and the prompt body, and V2 `request` overlays are not sent, so the pin lives in config, not in a prompt. The base `provider/model` is user-specific and `#variant` must be one the model declares. See `config/snippet.jsonc` for the commented example and `./scripts/install.sh --apply-role-policy --role-model <provider/model>` for the opt-in merge.
+
 ## 4. Execution
 
 1. Confirm the plan doc exists, `status` is `approved` or `active`, and `paf-validate-plan` passes.

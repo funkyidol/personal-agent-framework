@@ -17,7 +17,12 @@ budget:
   max_remediation_rounds: 2
   wall_clock_minutes: 180
   token_limit: null
-amendments: []
+amendments:
+  - phase: P05
+    paths:
+      - scripts/install.sh
+      - scripts/lib/paf_config.py
+    reason: "Align exit-4 write-failure wording across README and help text (review K1)"
 phases:
   - id: P01
     name: Validate and accept schema 2 plans
@@ -172,7 +177,7 @@ phases:
   - id: P05
     name: Document role effort policy and installer contract
     depends_on: [P03, P04]
-    phase_base: null
+    phase_base: dbcb524590eee7f402d5af4c1b526588cf2c6214
     scope:
       - config/snippet.jsonc
       - README.md
@@ -202,7 +207,7 @@ phases:
         cwd: .
         timeout_s: 120
         required: true
-    status: pending
+    status: verified
 final_checks:
   - id: phase1-smoke
     command: ./tests/phase1-smoke.sh

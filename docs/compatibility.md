@@ -25,6 +25,7 @@
 - Permissions are ordered rules (`action`, `resource`, `effect`); the last matching rule wins.
 - `policies` can hard-deny an action after permission rules.
 - `default_agent` selects the primary agent for new sessions; existing sessions keep their agent.
+- OpenCode v2.5.1 config schema defines `agents` map entries as `Config.AgentEncoded`, whose `model` is either shorthand matching `^[^/#]+\/[^#]+(?:#[^#]+)?$` (`provider/model#variant`) or an object `{providerID, model, variant}`. For `opencode-go/deepseek-v4.1-flash` the models list declares effort variants `low`, `high` and `max`. The `request` overlay caveat below still applies: pin effort with the model variant, not a request overlay.
 
 ## Known caveats
 

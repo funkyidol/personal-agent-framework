@@ -10,13 +10,26 @@
     { "action": "tool.use", "resource": "shell:git branch -D *", "effect": "deny" }
   ]
 
-  // Optional: pin models per role instead of editing prompts.
+  // Optional role effort policy: pin reasoning effort per role through model
+  // variants instead of editing prompts.
+  // Policy: max for planner, reviewer, researcher and test-specialist;
+  // high for implementer and coordinator.
+  // The base provider/model is user-specific: replace it with the model you
+  // actually use (for example opencode-go/deepseek-v4.1-flash). The #variant
+  // suffix must be one of the variants that model declares; check the model's
+  // available variants before applying this. Only the #variant suffix changes,
+  // so every role stays on the same base model.
+  // Automated path:
+  //   ./scripts/install.sh --apply-role-policy --role-model <provider/model>
+  // merges these pins into ~/.config/opencode/opencode.json.
+  // This stays a commented example, not active placeholder model config:
+  // uncomment and edit it yourself only if you apply it manually.
   // "agents": {
-  //   "paf-coordinator": { "model": "provider/model#variant" },
-  //   "paf-planner":     { "model": "provider/model#variant" },
-  //   "paf-researcher":  { "model": "provider/model#variant" },
-  //   "paf-implementer": { "model": "provider/model#variant" },
-  //   "paf-reviewer":    { "model": "provider/model#variant" },
-  //   "paf-test-specialist": { "model": "provider/model#variant" }
+  //   "paf-coordinator":     { "model": "provider/model#high" },
+  //   "paf-planner":         { "model": "provider/model#max" },
+  //   "paf-researcher":      { "model": "provider/model#max" },
+  //   "paf-implementer":     { "model": "provider/model#high" },
+  //   "paf-reviewer":        { "model": "provider/model#max" },
+  //   "paf-test-specialist": { "model": "provider/model#max" }
   // }
 }

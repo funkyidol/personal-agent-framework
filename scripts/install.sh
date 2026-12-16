@@ -55,22 +55,25 @@ Config:
   agents JSON snippet to add manually.
   Existing opencode.json must be strict JSON with a JSON object top level and
   object-or-absent paf role entries; JSONC comments, invalid/duplicate-key JSON,
-  NaN/Infinity, non-object agents, non-regular or symlink targets write nothing
-  and exit 4 prints the paste-ready agents JSON snippet.
-  Existing config is backed up to $CONFIG/paf-backups/<timestamp>/ (paf-backups
-  root and timestamp dir 0700, backup file 0600) and replaced atomically
-  preserving file mode; a newly created opencode.json is mode 0600.
+  NaN/Infinity, non-object agents, non-regular or symlink targets are unusable:
+  nothing is written and exit 4 prints the paste-ready agents JSON snippet.
+  Usable existing config is backed up to $CONFIG/paf-backups/<timestamp>/
+  (paf-backups root and timestamp dir 0700, backup file 0600) and replaced
+  atomically preserving file mode; a newly created opencode.json is mode 0600.
+  A write failure prints "error: cannot write ... (config unchanged)", leaves
+  config unchanged, may already have created a backup, and prints no snippet.
   --uninstall never edits config.
 
 Exit codes:
   0  ok (including idempotent no-op and dry run)
   2  usage or validation error (bad flags or role-model grammar)
   3  existing paf role model differs; pass --force-role-models to replace it
-  4  config unusable or config write failure: only opencode.jsonc exists, both
-     files exist, non-regular or symlink target, JSONC/invalid/duplicate-key
-     JSON, NaN/Infinity, non-object agents, or write error; target is
-     $CONFIG/opencode.json, config stays unchanged, paste the printed agents
-     snippet manually
+  4  config unusable (only opencode.jsonc exists, both files exist, non-regular
+     or symlink target, JSONC/invalid/duplicate-key JSON, NaN/Infinity,
+     non-object agents, non-object paf entry) writes nothing to
+     $CONFIG/opencode.json and prints a paste-ready agents snippet; a config
+     write failure leaves config unchanged (a backup may already exist) and
+     prints no snippet
 EOF
 }
 

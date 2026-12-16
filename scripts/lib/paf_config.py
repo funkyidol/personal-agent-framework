@@ -336,14 +336,18 @@ Config rules:
   create new opencode.json as 0600, and back up existing config to
   $CONFIG/paf-backups/<timestamp>/ (paf-backups root and timestamp dir 0700,
   backup file 0600).
+  A write failure (backup/write OSError) prints
+  "error: cannot write ... (config unchanged)", leaves config unchanged, may
+  already have created a backup, and prints no paste-ready snippet.
 
 Exit codes:
   0  ok (including idempotent no-op and dry run)
   2  usage or role-model validation error
   3  existing paf role model differs; pass --force-role-models to replace it
-  4  config unusable or config write failure: JSONC, invalid/duplicate-key JSON,
-     NaN/Infinity, ambiguous target, non-object agents, non-regular or symlink
-     target, or write error; nothing written, paste-ready snippet printed
+  4  config unusable (JSONC, invalid/duplicate-key JSON, NaN/Infinity, ambiguous
+     target, non-object agents, non-object paf entry, non-regular or symlink
+     target): nothing written, paste-ready snippet printed; or config write
+     failure: config unchanged (a backup may already exist), no snippet printed
 """
     parser = argparse.ArgumentParser(
         prog="paf_config.py",

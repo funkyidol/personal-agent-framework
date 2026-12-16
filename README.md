@@ -13,13 +13,15 @@ Requires OpenCode v2.5.1 and Python 3.9+ (stdlib only).
 ```sh
 ./scripts/install.sh --dry-run     # inspect
 ./scripts/install.sh               # copy definitions and scripts
-# copy the keys from config/snippet.jsonc into ~/.config/opencode/opencode.jsonc
+# optional: merge the role effort policy into ~/.config/opencode/opencode.json
+./scripts/install.sh --apply-role-policy --role-model <provider/model>
+# or copy the keys from config/snippet.jsonc into ~/.config/opencode/opencode.jsonc
 # then, in a repository:
 /paf/plan auth-session Add refresh-token rotation
 /paf/execute auth-session
 ```
 
-The installer writes a manifest at `~/.config/opencode/paf/manifest.json`, refuses to overwrite files it does not own, and never edits your config.
+The installer writes a manifest at `~/.config/opencode/paf/manifest.json` and refuses to overwrite files it does not own. It never edits your config unless you pass `--apply-role-policy`; that opt-in merge targets ~/.config/opencode/opencode.json (`$XDG_CONFIG_HOME/opencode/opencode.json` when `XDG_CONFIG_HOME` is set). A plain install exits 0 and leaves config untouched. With `--apply-role-policy`, if you use `opencode.jsonc`, nothing is rewritten: the installer prints a paste-ready `agents` JSON snippet and exits 4, and you apply that snippet manually.
 
 ## Commands
 
@@ -57,6 +59,47 @@ The installer writes a manifest at `~/.config/opencode/paf/manifest.json`, refus
 5. **Review and remediate.** Findings go to `.opencode/plans/<slug>.findings.ndjson`; triage fixes the mechanical ones, re-verifies, and escalates the rest.
 6. **Repeat.** The repair budget stops loops. Final checks run after all phases.
 7. **Commit.** Only if `git.checkpoints` allows it, and only through `paf-commit-phase`.
+
+## Role effort policy
+
+| Role | Effort | Variant pin |
+|---|---|---|
+| `paf-planner` | `max` | `provider/model#max` |
+| `paf-reviewer` | `max` | `provider/model#max` |
+| `paf-researcher` | `max` | `provider/model#max` |
+| `paf-test-specialist` | `max` | `provider/model#max` |
+| `paf-implementer` | `high` | `provider/model#high` |
+| `paf-coordinator` | `high` | `provider/model#high` |
+
+Effort is a per-role config pin on `agents.<role>.model` using a model variant: each role keeps the same base `provider/model` and only the `#variant` suffix differs, so this is variant selection, not model switching. Markdown agents support `description`, `mode`, `steps`, `permissions` and the prompt body, and V2 `request` overlays are not sent, so the pin lives in OpenCode config rather than in an agent prompt. The base model is user-specific and the `#variant` suffix must be a variant the model actually declares. `config/snippet.jsonc` is a commented example, not active placeholder model config.
+
+### Installer contract
+
+`./scripts/install.sh --apply-role-policy --role-model <provider/model>` is the automated path. It also accepts `--dry-run`, `--force-role-models`, `--force`, `--link` and `--copy`.
+
+| Flag | Meaning |
+|---|---|
+| `--apply-role-policy` | Opt in to merging the six paf role model pins; requires exactly one `--role-model`, may accompany normal install, `--link`, `--copy` and `--dry-run`, and is incompatible with `--uninstall`. |
+| `--role-model <provider/model>` | Base model for all six roles; requires exactly one `/` with non-empty provider and model segments and no `#`, whitespace or control characters. The installer appends `#max` or `#high` per the policy. |
+| `--force-role-models` | Replace differing existing paf role model pins; without it a differing pin exits 3. |
+| `--force` | Overwrite existing files not owned by this installer; does not replace differing role model pins (use `--force-role-models`). |
+| `--dry-run` | Print actions including the planned config merge without changing anything. |
+
+Target precedence: the write target is `$CONFIG/opencode.json` where `$CONFIG` is `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`.
+
+- Existing `opencode.json` or neither file: create or merge `opencode.json`, preserving unrelated keys, other agents and other fields; existing config is backed up and replaced atomically.
+- Only `opencode.jsonc` exists: never write; exit 4 prints a paste-ready `agents` JSON snippet to apply manually.
+- Both `opencode.json` and `opencode.jsonc` exist: refuse with exit 4 naming both files.
+- Config unusable is never rewritten: only `opencode.jsonc`, both files, JSONC comments, unparseable/duplicate-key/NaN JSON, non-object `agents`, non-object paf entries or a symlink/non-regular target exit 4, write nothing and print the paste-ready snippet. See `scripts/install.sh --help` for the full matrix.
+- A config write failure prints `error: cannot write ... (config unchanged)`, leaves config unchanged, may already have created a backup, and does not print the snippet.
+- `--uninstall` never edits config.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | ok, including idempotent no-op and `--dry-run` |
+| 2 | usage or validation error (bad flags or role-model grammar) |
+| 3 | existing paf role model differs; pass `--force-role-models` to replace it |
+| 4 | config unusable (jsonc-only, both files, invalid/duplicate JSON, NaN, non-object agents, non-object paf entry, symlink/non-regular target): nothing written, paste-ready snippet printed; config write failure: config unchanged, backup may already exist, no snippet printed |
 
 ## Repository docs
 
@@ -187,8 +230,11 @@ skills/      ten procedures
 commands/    six /paf/* entry points
 templates/   plan and research templates
 scripts/     installer, validator, verifier, triage, commit helper, shared lib
+scripts/lib/paf_config.py  installer-only role-policy config helper
 docs/        coordinator contract, compatibility pin, evidence model
-tests/       installer, unit, Phase 2 and Phase 3 tests
+tests/       installer, unit, Phase 2, Phase 3, schema 2 and docs tests
+tests/schema2_test.py  schema 2 plan validator and script compatibility tests
+tests/docs_test.py     documentation invariant tests
 ```
 
 ## Tests
@@ -198,6 +244,8 @@ tests/       installer, unit, Phase 2 and Phase 3 tests
 python3 tests/unit_test.py
 python3 tests/phase2_test.py
 python3 tests/phase3_test.py
+python3 tests/schema2_test.py
+python3 tests/docs_test.py
 ```
 
 ## Trust
