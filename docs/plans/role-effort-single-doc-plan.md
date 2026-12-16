@@ -101,7 +101,7 @@ phases:
   - id: P03
     name: Add installer role effort pinning
     depends_on: []
-    phase_base: null
+    phase_base: c4ced7ddf6f37a35e37e66b161aedfaedbee6503
     scope:
       - scripts/install.sh
       - scripts/lib/paf_config.py
@@ -136,7 +136,7 @@ phases:
         cwd: .
         timeout_s: 240
         required: true
-    status: pending
+    status: verified
   - id: P04
     name: Document schema 2 in repo docs
     depends_on: [P02]
