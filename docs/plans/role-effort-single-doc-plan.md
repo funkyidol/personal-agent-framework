@@ -1,7 +1,7 @@
 ---
 schema: 1
 plan: role-effort-single-doc-plan
-status: active
+status: complete
 profile: rigorous
 research: []
 created: "2026-12-16"
@@ -244,7 +244,7 @@ final_checks:
     cwd: .
     timeout_s: 120
     required: true
-final_status: pending
+final_status: verified
 ---
 
 # Role effort policy and single-doc schema 2 plans
@@ -311,24 +311,37 @@ Add a documented role-based reasoning effort policy pinned through OpenCode mode
 
 ### P01
 
-- Pending.
+- Status: verified (`9e26813`), runner evidence 5/5 checks passed.
+- Checks: schema2-tests, phase2-regression, phase3-regression, unit, self-plan-valid.
+- Review: round-1 findings G1–G5 fixed (preamble phase headings, Acceptance label indent, fence test, omitted-acceptance compatibility, HTML anchor rejection); round-2 approve.
+- Notes: `git add -N` on the plan doc was used so the untracked `docs/plans/` directory did not trip the scope check.
 
 ### P02
 
-- Pending.
+- Status: verified (`c4ced7d`), runner evidence 3/3 checks passed.
+- Checks: schema2-tests, unit, self-plan-valid.
+- Review: round-1 findings H1–H4 fixed (stronger Outcome/schema-1 negative assertions, planner wording, template static pointers); H5 stale-evidence warning accepted as advisory; round-2 approve.
 
 ### P03
 
-- Pending.
+- Status: verified (`3f7774f`), runner evidence 3/3 checks passed.
+- Checks: install-syntax, config-helper-help, phase1-smoke.
+- Review: round-1 findings I1–I8 fixed (OSError to exit 4, strict JSON NaN/duplicate keys, installer-only helper wording, backup tree 0700/0600, tightened smoke assertions, help alignment, object-pin message); optional nits N1/N2 accepted; round-2 approve.
 
 ### P04
 
-- Pending.
+- Status: verified (`dbcb524`), runner evidence 3/3 checks passed.
+- Checks: docs-tests, schema2-tests, self-plan-valid.
+- Review: round-1 findings J1–J6 fixed (README Plan minimum made validator-valid and validated by docs_test, acceptance-block wording, validator-shaped examples, stronger assertions, UTF-8); round-2 approve.
 
 ### P05
 
-- Pending.
+- Status: verified (`9006e08`), runner evidence 3/3 checks passed with amendment for `scripts/install.sh` and `scripts/lib/paf_config.py`.
+- Checks: docs-tests, phase1-smoke, self-plan-valid.
+- Review: round-1 findings K1–K5 fixed (exit-4/write-failure wording across README and help texts, `--force` table row, variant-pin column assertions, JSONC qualification, prompt-body wording); round-2 approve.
 
 ## Outcome
 
-- Not yet implemented.
+- Shipped: role effort policy (max for planner/reviewer/researcher/test-specialist, high for implementer/coordinator) documented in `config/snippet.jsonc`, README and coordinator contract, with opt-in `install.sh --apply-role-policy --role-model <provider/model>` config merge (`scripts/lib/paf_config.py`, safe JSON merge, backups, exit codes 0/2/3/4) and verified OpenCode v2.5.1 variant citation in `docs/compatibility.md`; plan-doc schema 2 validator and authoring surfaces (template, planner/coordinator agents, skills, commands), docs, and new `tests/schema2_test.py` and `tests/docs_test.py`; legacy schema 1 remains accepted.
+- Checks run: phase checks all verified; final checks 7/7 passed (`phase1-smoke`, `unit`, `phase2`, `phase3`, `schema2`, `docs`, `self-plan`); plan status `complete`, `final_status: verified`.
+- Residual risk and follow-ups: stale-evidence warnings for earlier phases are advisory and expected from ordered overlapping scopes; optional hardening nits N1/N2 on `paf_config.py` accepted; provider variant names remain user/model-specific and must be supplied by the user; commits were made per phase under `git.checkpoints: phase` (P01–P05), final commit pending via `paf-commit-phase --final`; no push.
