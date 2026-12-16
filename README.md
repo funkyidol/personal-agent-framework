@@ -75,32 +75,99 @@ docs/research/<slug>.md               # committed research doc
 
 ## Plan minimum
 
-```yaml
-schema: 1
+A plan is one schema 2 doc: frontmatter plus a human-first body with a `## Human plan` narrative and a static `## Machine plan` pointer map. `templates/plan.md` is the canonical skeleton. This example is a complete plan doc:
+
+```markdown
+---
+schema: 2
 plan: auth-session
 status: draft            # draft | approved | active | complete
 profile: standard        # fast | standard | rigorous
-research: [docs/research/auth-session.md]
+research: []             # paths under docs/research/ must exist
+created: "2026-12-16"
+base_revision: HEAD
+preexisting_dirty: []
+git:
+  checkpoints: none
+  branch: main
+budget:
+  max_phases: 8
+  max_repair_attempts: 2
+  max_review_rounds: 2
+  max_remediation_rounds: 2
+amendments: []
 phases:
   - id: P01
     name: Add session repository
+    human_ref: P01                     # must equal the phase id
+    acceptance_ref: "P01.acceptance"   # must equal <id>.acceptance
     depends_on: []
     phase_base: null
     scope: [auth/repository/**, tests/auth/repository/**]
-    acceptance: [Successful login returns a session]
+    # acceptance is optional in schema 2; the Human plan **Acceptance** bullets are canonical.
     checks:
       - id: unit
         command: ./gradlew test --tests '*AuthRepositoryTest'
+        cwd: .
         timeout_s: 600
         required: true
     status: pending
 final_checks:
   - id: e2e
     command: ./gradlew integrationTest
+    cwd: .
     timeout_s: 1800
     required: true
 final_status: pending
+---
+
+# Auth session
+
+## Human plan
+
+### Goal
+
+Add a session repository with refresh-token rotation.
+
+### Decisions
+
+- Store sessions in the existing auth module.
+
+### Risks
+
+- Low; the repository replaces the inline session lookup.
+
+### P01 — Add session repository
+
+**Acceptance**
+
+- Successful login returns a session.
+
+### Review log
+
+- Pending review.
+
+### Phase log
+
+- P01: pending.
+
+### Outcome
+
+- Not yet implemented.
+
+## Machine plan
+
+### Phase pointers
+
+- P01: Human plan / P01 — Add session repository
+
+### Static pointers
+
+- docs/plans/auth-session.md
+- auth/repository
 ```
+
+Add research paths to the frontmatter `research` list (`docs/research/<slug>.md`) only when those files exist; a missing research doc is a validation error. The `acceptance` frontmatter list is optional for schema 2 and still required for schema 1. Schema 1 remains accepted as legacy; author new plans as schema 2. The Machine plan is a static pointer map with no statuses or state, and plan bodies use pure Markdown references rather than HTML anchors.
 
 A plan with no phases, no required check, placeholder commands, cycles or a `verified` status without evidence is rejected.
 

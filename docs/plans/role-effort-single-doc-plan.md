@@ -140,7 +140,7 @@ phases:
   - id: P04
     name: Document schema 2 in repo docs
     depends_on: [P02]
-    phase_base: null
+    phase_base: 3f7774fe41b3560047aad53c55a964cf1b75d9e5
     scope:
       - README.md
       - docs/coordinator-contract.md
@@ -168,7 +168,7 @@ phases:
         cwd: .
         timeout_s: 120
         required: true
-    status: pending
+    status: verified
   - id: P05
     name: Document role effort policy and installer contract
     depends_on: [P03, P04]

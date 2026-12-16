@@ -20,18 +20,82 @@ All telemetry is NDJSON: one object per line, append-only. The lock serializes w
 
 ## Plan doc frontmatter
 
+Schema 2 is the default plan format. It keeps every schema 1 frontmatter field and adds per-phase `human_ref` and `acceptance_ref`; plan docs are now one file carrying both the human-first narrative and the static machine pointer map.
+
 ```yaml
-schema: 1
-plan: <slug>
-status: draft | approved | active | complete
-profile: fast | standard | rigorous
-research: [docs/research/<slug>.md]
-created: "YYYY-MM-DD"
-base_revision: <git sha>
+schema: 2
+plan: auth-session
+status: draft            # draft | approved | active | complete
+profile: standard        # fast | standard | rigorous
+research: []             # paths under docs/research/ must exist when listed
+created: "2026-12-16"
+base_revision: HEAD
 preexisting_dirty: []
 git:
-  checkpoints: none | phase | final
-  branch: <branch>
+  checkpoints: none      # none | phase | final
+  branch: main
+budget:
+  max_phases: 8
+  max_repair_attempts: 2
+  max_review_rounds: 2
+  max_remediation_rounds: 2
+amendments: []
+phases:
+  - id: P01
+    name: Add session repository
+    human_ref: P01                     # must equal the phase id
+    acceptance_ref: "P01.acceptance"   # must equal <id>.acceptance
+    depends_on: []
+    phase_base: null
+    scope:
+      - auth/repository/**
+      - tests/auth/repository/**
+    # acceptance is optional in schema 2; the Human plan **Acceptance** bullets are canonical
+    checks:
+      - id: unit
+        command: ./gradlew test --tests '*AuthRepositoryTest'
+        cwd: .
+        timeout_s: 600
+        required: true
+    status: pending
+final_checks:
+  - id: e2e
+    command: ./gradlew integrationTest
+    cwd: .
+    timeout_s: 1800
+    required: true
+final_status: pending
+```
+
+`human_ref` MUST equal the phase's own `id` and `acceptance_ref` MUST equal `<id>.acceptance`. The frontmatter `acceptance` list is optional for schema 2. `scope` must be a non-empty list, at least one check per phase must be required, and a `standard` or `rigorous` profile requires at least one required final check. Commands must be real commands with no `<...>` placeholders.
+
+## Plan doc body (schema 2)
+
+- Top-level sections: exactly one `## Human plan` followed by exactly one `## Machine plan`, in that order. Any other top-level `##` heading is an error. Headings and lines inside fenced code blocks are ignored.
+- `## Human plan` carries the human-first narrative in `###` subsections: required `### Goal`, `### Decisions`, `### Risks`, `### Review log`, `### Phase log` and `### Outcome`, plus exactly one `### <ID> — <name>` per frontmatter phase using an em dash where `<name>` equals the frontmatter `name` exactly. Extra prose `###` headings are allowed, except any heading matching the phase-heading pattern must resolve to a frontmatter phase id.
+- Each phase section contains an `**Acceptance**` label. The block starts after the label (blank lines are allowed immediately after the label and between bullets), requires one or more non-empty `- ` bullets as the canonical acceptance criteria, and ends at the next Markdown heading or the end of the phase section. Any other non-bullet line inside the block, or zero bullets, is an error.
+- `### Phase log` records per-phase notes and commit SHAs.
+- `## Machine plan` is a static pointer map and contains no mutable statuses or state: only `### Phase pointers` with `- <ID>: Human plan / <ID> — <name>` bullets matching the frontmatter phase ids and names, and `### Static pointers` with one or more non-empty `- <pointer>` bullet lines. No plan or phase status token (`draft`, `approved`, `active`, `complete`, `pending`, `in_progress`, `verified`, `blocked`) is allowed as a word in `## Machine plan`.
+- Plan bodies use pure Markdown references: no HTML anchors.
+
+Duplicate or mismatched headings, cross-phase refs, wrong refs, missing acceptance bullets, extra top-level sections and machine-plan mismatches are validation errors.
+
+## Plan doc frontmatter (legacy schema 1)
+
+Schema 1 remains accepted unchanged as legacy. Schema 1 phases omit `human_ref` and `acceptance_ref`, require a non-empty `acceptance` list, and have no body grammar: the body may be arbitrary Markdown.
+
+```yaml
+schema: 1
+plan: auth-session
+status: draft            # draft | approved | active | complete
+profile: standard        # fast | standard | rigorous
+research: []             # paths under docs/research/ must exist when listed
+created: "2026-12-16"
+base_revision: HEAD
+preexisting_dirty: []
+git:
+  checkpoints: none      # none | phase | final
+  branch: main
 budget:
   max_phases: 8
   max_repair_attempts: 2
@@ -39,19 +103,27 @@ budget:
   max_remediation_rounds: 2
 phases:
   - id: P01
-    name: <name>
+    name: Add session repository
     depends_on: []
     phase_base: null
-    scope: []
-    acceptance: []
+    scope:
+      - auth/repository/**
+      - tests/auth/repository/**
+    acceptance:
+      - Successful login returns a session
     checks:
       - id: unit
-        command: <command>
+        command: ./gradlew test --tests '*AuthRepositoryTest'
         cwd: .
         timeout_s: 600
         required: true
     status: pending
-final_checks: []
+final_checks:
+  - id: e2e
+    command: ./gradlew integrationTest
+    cwd: .
+    timeout_s: 1800
+    required: true
 final_status: pending
 ```
 

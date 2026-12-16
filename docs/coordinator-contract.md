@@ -15,7 +15,7 @@ State the chosen profile and a one-line reason. Escalate mid-task when discovery
 
 ## 2. Docs
 
-- Plans: `docs/plans/<slug>.md`. Planner authors while `status: draft`; coordinator owns status after approval.
+- Plans: `docs/plans/<slug>.md`, one schema 2 doc per task: frontmatter plus a `## Human plan` narrative (human-first prose and review history in `###` subsections) followed by a static `## Machine plan` pointer map (`### Phase pointers`, `### Static pointers`). Schema 2 is the default; schema 1 plans remain accepted as legacy. Planner authors while `status: draft`; coordinator owns status after approval.
 - Research: `docs/research/<slug>.md`. Researcher authors; planner links it in the plan's `research` list.
 - Telemetry: `.opencode/plans/` (ignored). Evidence, findings, reviews, remediation and logs only.
 - Reuse an existing doc for the task. Never create a parallel doc.
@@ -68,7 +68,7 @@ The runner owns verification. A worker report is not evidence.
 | Repair attempts per failing check | 2 |
 | Review rounds per target | 2 |
 | Implementer steps | 30 |
-| Planner steps | 25 |
+| Planner steps | 35 |
 | Reviewer steps | 15 |
 | Wall clock | 2 hours, advisory |
 
@@ -94,7 +94,7 @@ Escalate when requirements are ambiguous, a decision changes public behavior or 
 ## 8. Completion
 
 - All phases verified; final checks pass.
-- Plan doc `status: complete` and `## Outcome` filled in.
+- Plan doc `status: complete` and the Human plan `### Outcome` filled in.
 - Evidence and review references recorded.
 - Commit only if authorized at plan time. Never push.
 
