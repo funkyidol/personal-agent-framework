@@ -64,7 +64,7 @@ For a planned task:
 5. Dispatch the reviewer against the diff and the evidence.
 6. Record findings, run `paf-triage`, fix the auto findings, re-verify, and escalate the judgment findings in one batch.
 7. The runner sets `verified`; do not set it yourself.
-8. After all phases, run `paf-verify --final` and fill in `## Outcome`.
+8. After all phases, run `paf-verify --final` and fill in the schema 2 Human plan `### Outcome`.
 
 The runner owns verification. Never claim a phase passed from a worker's summary or from memory.
 

@@ -19,7 +19,7 @@ Execute the plan: $ARGUMENTS
    - Dispatch one fix batch for the `auto` findings, then re-run `paf-verify`. Append a remediation entry.
    - Escalate the remaining findings in one message. Do not ask about auto-fixable items.
 4. After all phases, run `paf-verify --plan <path> --final`.
-5. Fill in `## Outcome`, set the plan to `complete` only after the final evidence passes, and report.
-6. If `git.checkpoints` is `phase`, run `paf-commit-phase --plan <path> --phase <id>` after each verified phase. If it is `final`, run it once with `--final`. Never push.
+5. Fill in the schema 2 Human plan `### Outcome`, set the plan to `complete` only after the final evidence passes, and report.
+6. If `git.checkpoints` is `phase`, run `paf-commit-phase --plan <path> --phase <id>` after each verified phase. If it is `final`, run it once with `--final`. Never push. Record phase notes and returned commit SHAs in the Human plan `### Phase log`.
 
 The runner owns `verified`. Never edit a phase status to verified yourself. Do not commit unless authorized at plan time.

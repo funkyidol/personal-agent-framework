@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -836,6 +837,141 @@ def main():
             assert "unrelated.txt" in proc.stderr, proc.stderr
         finally:
             shutil.rmtree(compat_tmp, ignore_errors=True)
+
+        print("11. schema 2 authoring surface contracts")
+
+        def read_repo_file(rel):
+            with open(os.path.join(ROOT, rel)) as fh:
+                return fh.read()
+
+        def require(text, needle, label):
+            assert needle in text, "%s: missing %r" % (label, needle)
+
+        assert re.search(r"(?m)^##\s+Outcome\b", "## Outcome\n")
+        assert not re.search(r"(?m)^##\s+Outcome\b", "### Outcome\n")
+
+        def no_top_outcome(text, label):
+            match = re.search(r"(?m)^##\s+Outcome\b", text)
+            assert not match, "%s still has a top-level ## Outcome heading: %r" % (
+                label,
+                match.group(0),
+            )
+
+        template = read_repo_file("templates/plan.md")
+        require(template, "schema: 2\n", "templates/plan.md")
+        require(template, "human_ref: P01\n", "templates/plan.md")
+        require(template, "acceptance_ref: P01.acceptance\n", "templates/plan.md")
+        require(template, "# acceptance:", "templates/plan.md")
+        require(template, "optional in schema 2", "templates/plan.md")
+        assert template.index("## Human plan") < template.index("## Machine plan"), (
+            "templates/plan.md must place ## Human plan before ## Machine plan"
+        )
+        for heading in (
+            "### Goal",
+            "### Decisions",
+            "### Risks",
+            "### Review log",
+            "### Phase log",
+            "### Outcome",
+            "### P01 \u2014 Replace with the first phase",
+        ):
+            require(template, heading + "\n", "templates/plan.md")
+        require(template, "**Acceptance**\n", "templates/plan.md")
+        require(template, "- Replace with a verifiable outcome.\n", "templates/plan.md")
+        require(template, "### Phase pointers\n", "templates/plan.md")
+        require(template, "### Static pointers\n", "templates/plan.md")
+        require(
+            template,
+            "- P01: Human plan / P01 \u2014 Replace with the first phase\n",
+            "templates/plan.md",
+        )
+        require(template, "- docs/plans/example-slug.md\n", "templates/plan.md")
+        require(template, "- docs/research/example-slug.md\n", "templates/plan.md")
+        require(template, "- path/to/module/src\n", "templates/plan.md")
+        machine_plan = template.split("## Machine plan\n", 1)[1]
+        bad_tokens = re.findall(
+            r"\b(?:draft|approved|active|complete|pending|in_progress|verified|blocked)\b",
+            machine_plan,
+            re.IGNORECASE,
+        )
+        assert not bad_tokens, (
+            "templates/plan.md Machine plan contains status tokens: %r" % bad_tokens
+        )
+        template_path = os.path.join(tmp, "docs", "plans", "example-slug.md")
+        with open(template_path, "w") as fh:
+            fh.write(template)
+        proc = run(
+            [sys.executable, VALIDATE, "--plan", "docs/plans/example-slug.md"],
+            tmp,
+            check=False,
+        )
+        assert proc.returncode == 0, "templates/plan.md does not validate:\n%s\n%s" % (
+            proc.stdout,
+            proc.stderr,
+        )
+        os.remove(template_path)
+
+        planner = read_repo_file("agents/planner.md")
+        require(planner, "steps: 35\n", "agents/planner.md")
+        assert "steps: 25" not in planner, "agents/planner.md still has steps: 25"
+        for needle in (
+            "schema 2",
+            "schema 1",
+            "legacy",
+            "human_ref",
+            "acceptance_ref",
+            "## Human plan",
+            "## Machine plan",
+            "### <ID> \u2014 <name>",
+            "### Phase pointers",
+            "### Static pointers",
+            "Human plan / <ID> \u2014 <name>",
+            "Phase log",
+            "### Outcome",
+            "HTML anchor",
+        ):
+            require(planner, needle, "agents/planner.md")
+        no_top_outcome(planner, "agents/planner.md")
+
+        coordinator = read_repo_file("agents/coordinator.md")
+        require(coordinator, "Human plan `### Outcome`", "agents/coordinator.md")
+        require(coordinator, "### Outcome", "agents/coordinator.md")
+        no_top_outcome(coordinator, "agents/coordinator.md")
+
+        execute = read_repo_file("commands/paf/execute.md")
+        require(execute, "Human plan `### Outcome`", "commands/paf/execute.md")
+        require(execute, "### Outcome", "commands/paf/execute.md")
+        require(execute, "Human plan `### Phase log`", "commands/paf/execute.md")
+        no_top_outcome(execute, "commands/paf/execute.md")
+
+        plan_cmd = read_repo_file("commands/paf/plan.md")
+        require(plan_cmd, "schema 2", "commands/paf/plan.md")
+        require(plan_cmd, "schema 1", "commands/paf/plan.md")
+        require(plan_cmd, "legacy", "commands/paf/plan.md")
+        require(plan_cmd, "## Human plan", "commands/paf/plan.md")
+        require(plan_cmd, "## Machine plan", "commands/paf/plan.md")
+        no_top_outcome(plan_cmd, "commands/paf/plan.md")
+
+        phased = read_repo_file("skills/phased-planning/SKILL.md")
+        for needle in (
+            "schema 2",
+            "schema 1",
+            "legacy",
+            "human_ref",
+            "acceptance_ref",
+            "### Phase pointers",
+            "### Static pointers",
+            "HTML anchors",
+        ):
+            require(phased, needle, "skills/phased-planning/SKILL.md")
+        no_top_outcome(phased, "skills/phased-planning/SKILL.md")
+
+        checkpoint = read_repo_file("skills/git-checkpoint/SKILL.md")
+        require(checkpoint, "schema 2", "skills/git-checkpoint/SKILL.md")
+        require(
+            checkpoint, "Human plan `### Phase log`", "skills/git-checkpoint/SKILL.md"
+        )
+        require(checkpoint, "commit SHA", "skills/git-checkpoint/SKILL.md")
 
         print("schema2 tests ok")
         return 0

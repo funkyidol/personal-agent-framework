@@ -1,5 +1,5 @@
 ---
-schema: 1
+schema: 2
 plan: example-slug
 status: draft
 profile: standard
@@ -21,12 +21,15 @@ amendments: []
 phases:
   - id: P01
     name: Replace with the first phase
+    human_ref: P01
+    acceptance_ref: P01.acceptance
     depends_on: []
     phase_base: null
     scope:
       - path/to/module/**
-    acceptance:
-      - Replace with a verifiable outcome
+    # acceptance is optional in schema 2; the Human plan **Acceptance** bullets are canonical.
+    # acceptance:
+    #   - Replace with a verifiable outcome
     checks:
       - id: unit
         command: ./gradlew test    # replace with the project's unit-test command
@@ -50,50 +53,65 @@ final_status: pending
 
 # Replace with the feature name
 
-## Goal
+## Human plan
+
+### Goal
 
 One paragraph. What changes and why.
 
-## Scope
+### Scope
 
 - In scope.
 - Out of scope.
 
-## Non-goals
+### Non-goals
 
 - Explicitly excluded.
 
-## Assumptions
+### Assumptions
 
 - What must be true for this plan to hold.
 
-## Decisions
+### Decisions
 
 - Architecture and interface decisions, with the alternative rejected.
 
-## Risks
+### Risks
 
 - Risk, likelihood, mitigation.
 
-## Research
+### Research
 
 - `docs/research/<slug>.md` or "none".
 
-## Review log
+### P01 — Replace with the first phase
+
+**Acceptance**
+
+- Replace with a verifiable outcome.
+
+### Review log
 
 - Date, reviewer, verdict, blocking findings, resolution.
 
-## Phase log
+### Phase log
 
-### P01
+- P01: notes, check commands and exact results, review findings and resolution, commit SHA.
 
-- Status.
-- Check commands and exact results.
-- Review findings and resolution.
-- Notes.
-
-## Outcome
+### Outcome
 
 - What shipped.
 - Checks run and final result.
 - Residual risk and follow-ups.
+
+## Machine plan
+
+### Phase pointers
+
+- P01: Human plan / P01 — Replace with the first phase
+
+### Static pointers
+
+- docs/plans/example-slug.md
+- docs/research/example-slug.md
+- path/to/module/src

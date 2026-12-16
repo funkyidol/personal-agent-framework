@@ -64,7 +64,7 @@ phases:
   - id: P02
     name: Update schema 2 plan authoring surfaces
     depends_on: [P01]
-    phase_base: null
+    phase_base: 9e2681303e820ed7f4ef5d406e827114940d4500
     scope:
       - templates/plan.md
       - agents/planner.md
@@ -97,7 +97,7 @@ phases:
         cwd: .
         timeout_s: 120
         required: true
-    status: pending
+    status: verified
   - id: P03
     name: Add installer role effort pinning
     depends_on: []
