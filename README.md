@@ -255,3 +255,7 @@ python3 tests/docs_test.py
 ## Non-goals
 
 No custom runtime, scheduler, dashboard, memory database, marketplace or plugin layer. No automatic push or destructive Git. No cross-repo orchestration.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
